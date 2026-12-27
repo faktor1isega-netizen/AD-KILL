@@ -9,7 +9,9 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
@@ -18,7 +20,6 @@ class AdBlockVpnService : VpnService() {
     @Volatile private var running = false
     private var tunnel: ParcelFileDescriptor? = null
     private val blocked = ConcurrentHashMap.newKeySet<String>()
-    private val upstream = "https://cloudflare-dns.com/dns-query"
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
@@ -125,20 +126,20 @@ class AdBlockVpnService : VpnService() {
     }
 
     private fun resolve(query: ByteArray): ByteArray? {
-        var connection: HttpURLConnection? = null
+        // Send upstream DNS directly to a numeric IP to avoid recursive DNS lookups
+        // through this VPN's own virtual DNS address.
         return try {
-            connection = URL(upstream).openConnection() as HttpURLConnection
-            connection.requestMethod = "POST"
-            connection.connectTimeout = 5000
-            connection.readTimeout = 5000
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/dns-message")
-            connection.setRequestProperty("Accept", "application/dns-message")
-            connection.outputStream.use { it.write(query) }
-            if (connection.responseCode != 200) null
-            else connection.inputStream.use { it.readBytes() }
+            DatagramSocket().use { socket ->
+                socket.soTimeout = 4000
+                val server = InetAddress.getByName("1.1.1.1")
+                val request = DatagramPacket(query, query.size, server, 53)
+                socket.send(request)
+                val buffer = ByteArray(4096)
+                val response = DatagramPacket(buffer, buffer.size)
+                socket.receive(response)
+                buffer.copyOf(response.length)
+            }
         } catch (_: Exception) { null }
-        finally { connection?.disconnect() }
     }
 
     private fun buildIpv4UdpResponse(request: ByteArray, ihl: Int, dns: ByteArray): ByteArray {
