@@ -80,7 +80,7 @@ class AdBlockVpnService : VpnService() {
         val version = (packet[0].toInt() ushr 4) and 0xF
         val ihl = (packet[0].toInt() and 0xF) * 4
         if (version != 4 || ihl < 20 || length < ihl + 8) return null
-        if (packet[9].toInt() and 0xFF != 17) return null // UDP only
+        if ((packet[9].toInt() and 0xFF) != 17) return null // UDP only
         val udp = ihl
         val dstPort = u16(packet, udp + 2)
         if (dstPort != 53) return null
