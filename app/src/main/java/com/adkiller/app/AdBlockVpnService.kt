@@ -130,6 +130,7 @@ class AdBlockVpnService : VpnService() {
         // through this VPN's own virtual DNS address.
         return try {
             DatagramSocket().use { socket ->
+                protect(socket) // Keep upstream DNS outside this VPN tunnel.
                 socket.soTimeout = 4000
                 val server = InetAddress.getByName("1.1.1.1")
                 val request = DatagramPacket(query, query.size, server, 53)
