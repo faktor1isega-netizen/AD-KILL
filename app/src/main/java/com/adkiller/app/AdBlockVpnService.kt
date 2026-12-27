@@ -13,6 +13,8 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.URL
+import java.net.HttpURLConnection
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
@@ -20,6 +22,7 @@ class AdBlockVpnService : VpnService() {
     @Volatile private var running = false
     private var tunnel: ParcelFileDescriptor? = null
     private val blocked = ConcurrentHashMap.newKeySet<String>()
+    private val blocklistFile by lazy { File(filesDir, "blocklist_hosts.txt") }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
@@ -114,8 +117,16 @@ class AdBlockVpnService : VpnService() {
         return labels.joinToString(".")
     }
 
-    private fun isBlocked(domain: String): Boolean =
-        domain in blocked || blocked.any { domain.endsWith(".$it") }
+    private fun isBlocked(domain: String): Boolean {
+        var candidate = domain
+        while (candidate.isNotEmpty()) {
+            if (candidate in blocked) return true
+            val dot = candidate.indexOf('.')
+            if (dot < 0) break
+            candidate = candidate.substring(dot + 1)
+        }
+        return false
+    }
 
     private fun makeBlockedResponse(q: ByteArray): ByteArray {
         val out = q.copyOf()
@@ -191,25 +202,87 @@ class AdBlockVpnService : VpnService() {
     }
 
     private fun refreshBlocklist() {
-        val sources = listOf(
-            "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
-        )
-        for (source in sources) {
-            try {
-                val text = URL(source).readText()
-                text.lineSequence().forEach { line ->
-                    val clean = line.substringBefore('#').trim()
-                    val parts = clean.split(Regex("\\s+"))
-                    if (parts.size >= 2 && (parts[0] == "0.0.0.0" || parts[0] == "127.0.0.1")) {
-                        val host = parts[1].lowercase().trimEnd('.')
-                        if (host.contains('.') && !host.startsWith("localhost")) blocked.add(host)
-                    }
-                }
-            } catch (_: Exception) { }
+        // Load the last known-good list first so protection works without internet.
+        try {
+            if (blocklistFile.isFile && blocklistFile.length() in 1..MAX_BLOCKLIST_BYTES.toLong()) {
+                val cached = parseHosts(blocklistFile.readText(Charsets.UTF_8))
+                if (cached.isNotEmpty()) blocked.addAll(cached)
+            }
+        } catch (_: Exception) { }
+
+        val connection = try {
+            (URL(BLOCKLIST_URL).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8000
+                readTimeout = 12000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "AD-KILLER/1.0")
+                instanceFollowRedirects = true
+            }
+        } catch (_: Exception) { null } ?: run {
+            blocked.addAll(FALLBACK_BLOCKED)
+            return
         }
-        // A small fallback list keeps basic protection available offline.
-        blocked.addAll(listOf("doubleclick.net", "googlesyndication.com", "adservice.google.com",
-            "adnxs.com"))
+
+        try {
+            connection.connect()
+            if (connection.responseCode !in 200..299) return
+            val bytes = connection.inputStream.use { input ->
+                val output = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    if (total > MAX_BLOCKLIST_BYTES) throw IllegalStateException("Blocklist too large")
+                    output.write(buffer, 0, count)
+                }
+                output.toByteArray()
+            }
+            val content = bytes.toString(Charsets.UTF_8)
+            val parsed = parseHosts(content)
+            // Preserve the old list if the server returns an empty or incomplete response.
+            if (parsed.size >= MIN_VALID_HOSTS) {
+                val temp = File(filesDir, "blocklist_hosts.tmp")
+                temp.writeText(content, Charsets.UTF_8)
+                if (temp.renameTo(blocklistFile)) {
+                    blocked.clear()
+                    blocked.addAll(parsed)
+                } else {
+                    temp.delete()
+                }
+            }
+        } catch (_: Exception) {
+            // Keep the cached list and fallback entries if the network is unavailable.
+        } finally {
+            connection.disconnect()
+            blocked.addAll(FALLBACK_BLOCKED)
+        }
+    }
+
+    private fun parseHosts(content: String): Set<String> {
+        val result = HashSet<String>()
+        content.lineSequence().forEach { line ->
+            val clean = line.substringBefore('#').trim()
+            if (clean.isEmpty()) return@forEach
+            val parts = clean.split(Regex("\\s+"))
+            if (parts.size < 2) return@forEach
+            if (parts[0] != "0.0.0.0" && parts[0] != "127.0.0.1") return@forEach
+            val host = parts[1].lowercase().trimEnd('.')
+            if (isValidHostname(host)) result.add(host)
+        }
+        return result
+    }
+
+    private fun isValidHostname(host: String): Boolean {
+        if (host.length !in 3..253 || '.' !in host) return false
+        if (host == "localhost" || host.endsWith(".localhost") ||
+            host == "local" || host.endsWith(".local")) return false
+        return host.split('.').all { label ->
+            label.isNotEmpty() && label.length <= 63 &&
+                label.first().isLetterOrDigit() && label.last().isLetterOrDigit() &&
+                label.all { it.isLetterOrDigit() || it == '-' }
+        }
     }
 
     private fun u16(b: ByteArray, p: Int): Int = ((b[p].toInt() and 255) shl 8) or (b[p + 1].toInt() and 255)
@@ -222,5 +295,15 @@ class AdBlockVpnService : VpnService() {
         super.onDestroy()
     }
 
-    companion object { const val ACTION_STOP = "com.adkiller.app.STOP" }
+    companion object {
+        const val ACTION_STOP = "com.adkiller.app.STOP"
+        private const val BLOCKLIST_URL =
+            "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+        private const val MAX_BLOCKLIST_BYTES = 8 * 1024 * 1024
+        private const val MIN_VALID_HOSTS = 100
+        private val FALLBACK_BLOCKED = setOf(
+            "doubleclick.net", "googlesyndication.com", "adservice.google.com",
+            "adnxs.com"
+        )
+    }
 }
