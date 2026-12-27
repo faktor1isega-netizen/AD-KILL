@@ -23,28 +23,36 @@ class MainActivity : Activity() {
             setTextColor(0xFF64D8FF.toInt())
         }
         status = TextView(this).apply {
-            text = "Защита выключена"
-            textSize = 18f
+            text = "DNS-защита блокирует известные рекламные домены."
+            textSize = 16f
             setTextColor(0xFFFFFFFF.toInt())
             setPadding(0, 32, 0, 32)
         }
-        val toggle = Button(this).apply {
+        val start = Button(this).apply {
             text = "Включить защиту"
             setOnClickListener {
-                val intent = VpnService.prepare(this@MainActivity)
-                if (intent != null) startActivityForResult(intent, 100)
-                else onActivityResult(100, RESULT_OK, null)
+                val permission = VpnService.prepare(this@MainActivity)
+                if (permission != null) startActivityForResult(permission, 100)
+                else startProtection()
             }
         }
-        root.addView(title); root.addView(status); root.addView(toggle)
+        val stop = Button(this).apply {
+            text = "Выключить защиту"
+            setOnClickListener {
+                startService(Intent(this@MainActivity, AdBlockVpnService::class.java).setAction(AdBlockVpnService.ACTION_STOP))
+                status.text = "Защита выключена"
+            }
+        }
+        root.addView(title); root.addView(status); root.addView(start); root.addView(stop)
         setContentView(root)
+    }
+    private fun startProtection() {
+        startForegroundService(Intent(this, AdBlockVpnService::class.java))
+        status.text = "Защита включена — DNS-фильтрация активна"
     }
     @Deprecated("Deprecated in Android API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 100 && resultCode == RESULT_OK) {
-            startForegroundService(Intent(this, AdBlockVpnService::class.java))
-            status.text = "VPN-служба запускается"
-        }
+        if (requestCode == 100 && resultCode == RESULT_OK) startProtection()
     }
 }
