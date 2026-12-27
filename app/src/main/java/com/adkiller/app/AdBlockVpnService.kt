@@ -201,7 +201,7 @@ class AdBlockVpnService : VpnService() {
         }
         // A small fallback list keeps basic protection available offline.
         blocked.addAll(listOf("doubleclick.net", "googlesyndication.com", "adservice.google.com",
-            "adnxs.com", " 광고.example"))
+            "adnxs.com"))
     }
 
     private fun u16(b: ByteArray, p: Int): Int = ((b[p].toInt() and 255) shl 8) or (b[p + 1].toInt() and 255)
