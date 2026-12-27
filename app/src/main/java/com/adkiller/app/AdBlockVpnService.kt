@@ -80,14 +80,20 @@ class AdBlockVpnService : VpnService() {
         if (length < 28) return null
         val version = (packet[0].toInt() ushr 4) and 0xF
         val ihl = (packet[0].toInt() and 0xF) * 4
-        if (version != 4 || ihl < 20 || length < ihl + 8) return null
+        // This minimal tunnel intentionally accepts only plain IPv4 headers.
+        // Reject fragments and IP options rather than constructing a malformed reply.
+        if (version != 4 || ihl != 20 || length < 28) return null
         if ((packet[9].toInt() and 0xFF) != 17) return null // UDP only
-        val udp = ihl
-        val dstPort = u16(packet, udp + 2)
-        if (dstPort != 53) return null
-        val dnsLen = u16(packet, udp + 4) - 8
-        if (dnsLen < 12 || length < udp + 8 + dnsLen) return null
+        val fragmentField = u16(packet, 6)
+        if ((fragmentField and 0x3FFF) != 0) return null
+        val udp = 20
+        val udpLength = u16(packet, udp + 4)
+        if (udpLength < 20 || length < udp + udpLength) return null
+        if (u16(packet, udp + 2) != 53) return null
+        val dnsLen = udpLength - 8
         val query = packet.copyOfRange(udp + 8, udp + 8 + dnsLen)
+        if (query.size < 12 || u16(query, 4) != 1) return null
+        if ((query[2].toInt() and 0x80) != 0) return null // Ignore DNS responses
         val domain = readQuestionName(query) ?: return null
         val answer = if (isBlocked(domain)) makeBlockedResponse(query) else resolve(query) ?: makeServFail(query)
         return buildIpv4UdpResponse(packet, ihl, answer)
